@@ -51,17 +51,23 @@ namespace BetterCustomServer
     internal static class PhotonPatches
     {
         private static ServerConfig gameSettings = new ServerConfig();
-        private sealed class HostOverride
+        private sealed class ClientOverride
         {
-            internal string Original, Applied;
+            internal string OriginalHost, AppliedHost;
+            internal AuthenticationValues OriginalAuth, AppliedAuth;
         }
-        private static readonly ConditionalWeakTable<LoadBalancingClient, HostOverride> Hosts = new ConditionalWeakTable<LoadBalancingClient, HostOverride>();
+        private static readonly ConditionalWeakTable<LoadBalancingClient, ClientOverride> Overrides = new ConditionalWeakTable<LoadBalancingClient, ClientOverride>();
 
-        private static void RestoreHost(LoadBalancingClient client)
+        internal static void ResetRoute() => gameSettings = new ServerConfig();
+
+        private static void RestoreClient(LoadBalancingClient client)
         {
-            if (!Hosts.TryGetValue(client, out var previous)) return;
-            if (client.NameServerHost == previous.Applied) client.NameServerHost = previous.Original;
-            Hosts.Remove(client);
+            if (!Overrides.TryGetValue(client, out var previous)) return;
+            if (client.NameServerHost == previous.AppliedHost) client.NameServerHost = previous.OriginalHost;
+            if (ReferenceEquals(client.AuthValues, previous.AppliedAuth) && client.AuthValues.AuthType == CustomAuthenticationType.None &&
+                client.AuthValues.AuthGetParameters == null && client.AuthValues.AuthPostData == null)
+                client.AuthValues = previous.OriginalAuth;
+            Overrides.Remove(client);
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(LoadBalancingClient), nameof(LoadBalancingClient.ConnectUsingSettings))]
@@ -69,7 +75,8 @@ namespace BetterCustomServer
         {
             bool voice = __instance is LoadBalancingTransport && __instance.ClientType == ClientAppType.Voice;
             if ((!voice && __instance != PhotonNetwork.NetworkingClient) || appSettings == null) return true;
-            RestoreHost(__instance);
+            RestoreClient(__instance);
+            if (!BetterCustomServer.EnableMod.Value) return true;
             if (!voice && RegionMenu.Discovering) return true;
             if (!voice) gameSettings = LobbyConfigSync.Resolve();
             var route = PhotonRoute.FromConfig(voice, gameSettings);
@@ -87,12 +94,17 @@ namespace BetterCustomServer
             }
             if (!PlatformManager.instance || !PlatformManager.instance.IsInitialised()) return false;
             appSettings = route.Apply(appSettings, voice);
-            Hosts.Add(__instance, new HostOverride { Original = __instance.NameServerHost, Applied = appSettings.Server });
-            __instance.AuthValues = new AuthenticationValues(PlatformManager.instance.GetPlatformUserId());
+            var auth = new AuthenticationValues(PlatformManager.instance.GetPlatformUserId());
+            Overrides.Add(__instance, new ClientOverride {
+                OriginalHost = __instance.NameServerHost, AppliedHost = appSettings.Server,
+                OriginalAuth = __instance.AuthValues, AppliedAuth = auth
+            });
+            __instance.AuthValues = auth;
             return true;
         }
 
         [HarmonyPrefix, HarmonyPatch(typeof(VoiceFollowClient), "ConnectOrJoinVoice")]
-        private static bool AllowVoice(VoiceFollowClient __instance) => !(__instance is PunVoiceClient) || !PhotonRoute.FromConfig(true, gameSettings).Disabled;
+        private static bool AllowVoice(VoiceFollowClient __instance) => !BetterCustomServer.EnableMod.Value ||
+            !(__instance is PunVoiceClient) || !PhotonRoute.FromConfig(true, gameSettings).Disabled;
     }
 }

@@ -29,7 +29,9 @@ try {
     [IO.File]::WriteAllText($cfgPath, "[Server]`nMax Player Count = 9`nUse China Server = false`nServer Region = u s w`n[Debug]`nLanguage = ZH`nLog Output = true`n")
     $config = [BepInEx.Configuration.ConfigFile]::new($cfgPath, $false)
     $pluginType.GetMethod('Bind', $static).Invoke($null, (, $config))
-    if ($config.Count -ne 22 -or [IO.File]::ReadAllText($cfgPath) -match '(?m)^(Max Player Count|Use China Server|Language|Log Output)\s*=') { throw 'Config migration failed' }
+    if ($config.Count -ne 23 -or [IO.File]::ReadAllText($cfgPath) -match '(?m)^(Max Player Count|Use China Server|Language|Log Output)\s*=') { throw 'Config migration failed' }
+    $enableMod = $config['Server','Enable Mod']
+    if ($enableMod.SettingType -ne [bool] -or !$enableMod.DefaultValue -or !$enableMod.Value) { throw 'Expected Enable Mod to default to true under Server' }
     if ([IO.File]::ReadAllText($cfgPath) -notmatch '(?m)^Server Region = u s w') { throw 'Legacy rollback setting was lost' }
     $menu = $assembly.GetType('BetterCustomServer.RegionMenu', $true)
     $decode = $menu.GetMethod('CustomCode',$static)
@@ -44,6 +46,7 @@ try {
     }
     $config = [BepInEx.Configuration.ConfigFile]::new($cfgPath, $false)
     $pluginType.GetMethod('Bind',$static).Invoke($null,(,$config))
+    $enableMod = $config['Server','Enable Mod']
     if (((Enabled) -join ',') -cne 'eu') { throw 'Saved region rows changed after rebind' }
     $config['Custom Regions','eu'].Value = $false
     $stalePick = @('custom.eu'); $menu.GetMethod('Pick',$static).Invoke($null,$stalePick)
@@ -63,6 +66,43 @@ try {
     $settings.AppVersion = 'test'; $settings.FixedRegion = 'us'; $settings.Port = 4321
     $settings.Protocol = [ExitGames.Client.Photon.ConnectionProtocol]::Tcp
     $globalId = [guid]::NewGuid().ToString(); $chinaId = [guid]::NewGuid().ToString(); $voiceId = [guid]::NewGuid().ToString()
+    $customCodes = $menu.GetMethod('CustomCodes',$static)
+    $menuWarnings = [Collections.Generic.List[string]]::new()
+    $warnMenu = [Action[string]]{ param($message) $menuWarnings.Add($message) }
+    function Check-Menu($expected, $reason) {
+        $menuWarnings.Clear()
+        $rows = $customCodes.Invoke($null,@($scratch.FullName,$settings,$warnMenu))
+        if (($rows -join ',') -cne $expected -or
+            ($reason -and ($null -ne $rows -or $menuWarnings.Count -ne 1 -or $menuWarnings[0] -notmatch $reason)) -or
+            (!$reason -and $menuWarnings.Count -ne 0)) { throw "Unexpected menu source: $rows / $menuWarnings" }
+    }
+    foreach ($code in $codes) { $config['Custom Regions',$code].Value = $false }
+    Check-Menu '' 'all 18 Custom Regions are disabled'
+    foreach ($code in 'hk','cn') { $config['Custom Regions',$code].Value = $true }
+    Check-Menu '' 'no usable PUN AppId'
+    $config['Server','Photon Voice AppId'].Value = $voiceId
+    Check-Menu '' 'no usable PUN AppId'
+    $config['Server','Photon Pun Global AppId'].Value = $globalId
+    Check-Menu 'hk' ''
+    $config['Server','Photon Pun China AppId'].Value = $chinaId
+    Check-Menu 'hk,cn' ''
+    $settings.AppIdRealtime = $globalId
+    Check-Menu 'cn' ''
+    $settings.AppIdRealtime = 'native-game'
+    $config['Server','Photon Pun China AppId'].Value = 'invalid'
+    Check-Menu '' 'invalid Photon Pun China AppId'
+    $config['Server','Photon Pun China AppId'].Value = $chinaId
+    $config['Server','Photon Voice AppId'].Value = 'invalid'
+    Check-Menu '' 'invalid Photon Voice AppId'
+    $config['Server','Photon Voice AppId'].Value = $voiceId
+    foreach ($code in $codes) { $config['Custom Regions',$code].Value = $true }
+    Check-Menu ($codes -join ',') ''
+    $enableMod.Value = $false
+    Check-Menu '' ''
+    if (@(Enabled).Count -ne 0) { throw 'Mod switch did not hide enabled custom regions' }
+    $enableMod.Value = $true
+    Check-Menu ($codes -join ',') ''
+    Write-Output 'Passed custom-only region source and native fallback for disabled regions, missing PUN and malformed AppIds'
     function Check-Route($label, $snapshot, [bool]$voice, $id, $region, $hostname, [bool]$disabled = $false) {
         $route = $read.Invoke($null,@($voice,$snapshot))
         if ($routeType.GetField('Disabled',$instance).GetValue($route) -ne $disabled) { throw "Wrong voice switch: $label" }
@@ -146,6 +186,17 @@ try {
         if ($calls.read -ne $case[2] -or $calls.local -ne $case[3] -or $calls.write -ne $case[4] -or
             $server.GetField('GameId',$instance).GetValue($result) -cne $case[5] -or $server.GetField('Region',$instance).GetValue($result) -cne $case[6]) { throw "Lobby selection failed: $case" }
     }
+    $enableMod.Value = $false
+    $metadata = { throw 'Disabled mod read lobby metadata' } -as $signature[1]
+    $loadLocal = { throw 'Disabled mod loaded custom settings' } -as $signature[2]
+    $publish = { throw 'Disabled mod published lobby metadata' } -as $signature[3]
+    foreach ($role in 'None','Owner','Member') {
+        $result = $select.Invoke($null,@([Enum]::Parse($signature[0],$role),$metadata,$loadLocal,$publish,$warn))
+        Check-Route "disabled mod PUN: $role" $result $false 'native-game' 'us' 'native-host'
+        Check-Route "disabled mod Voice: $role" $result $true 'native-voice' 'us' 'native-host'
+    }
+    $enableMod.Value = $true
+    Write-Output 'Passed Enable Mod toggle, native routing and skipped lobby sync'
     foreach ($bad in '{','{}','{"mode":"Official","region":123}','{"mode":"unknown"}','{"mode":"Custom","region":"xx"}','{"mode":"Official","mode":"Custom"}',('x' * 2050)) {
         if ($null -ne $parse.Invoke($null,@($bad,$warn))) { throw 'Invalid lobby config accepted' }
     }

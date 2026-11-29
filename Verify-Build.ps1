@@ -58,8 +58,11 @@ try {
                 $lastDisconnect = [Array]::LastIndexOf($calls, $disconnect)
                 if ($lastDisconnect -le [Array]::LastIndexOf($calls, $instantiate) -or $lastDisconnect -le [Array]::IndexOf($calls, $connect) -or
                     $lastDisconnect -ge [Array]::IndexOf($calls, $recalculate) -or
-                    !($iterator[0].Fields | Where-Object { $_.Name -ceq '<>4__this' -and $_.FieldType.FullName -ceq 'MenuPageRegions' }) -or
-                    !($iterator[0].Fields | Where-Object { $_.Name -ceq '<_position>5__2' -and $_.FieldType.FullName -ceq 'UnityEngine.Vector3' })) { throw 'GetRegions append hook changed' }
+                    !($iterator[0].Fields | Where-Object { $_.Name -ceq '<>4__this' -and $_.FieldType.FullName -ceq 'MenuPageRegions' })) { throw 'GetRegions discovery hook changed' }
+                $firstDisconnect, $lastDisconnect = $moveNext.Body.Instructions | Where-Object { $_.Operand.FullName -ceq $disconnect }
+                if ($firstDisconnect.Previous.OpCode.Name -cne 'stfld' -or $firstDisconnect.Previous.Operand.Name -cne '<>1__state' -or
+                    $lastDisconnect.Next.OpCode.Name -cne 'ldloc.1' -or $lastDisconnect.Next.Next.Operand.Name -cne 'menuScrollBox' -or
+                    $lastDisconnect.Next.Next.Next.Next.Operand.FullName -cne $recalculate) { throw 'GetRegions discovery boundaries changed' }
                 $count++
                 continue
             }
@@ -81,11 +84,13 @@ try {
     $manifest = Get-Content -Raw (Join-Path $PSScriptRoot 'manifest.json') | ConvertFrom-Json
     $metadata = $assembly.MainModule.GetType('BetterCustomServer.BetterCustomServer').CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'BepInPlugin' }
     $assemblyVersion = $assembly.Name.Version.ToString(3)
-    if ($metadata.ConstructorArguments[2].Value -ne $manifest.version_number -or $assemblyVersion -ne $manifest.version_number) { throw 'Version mismatch' }
+    $thunderstore = Get-Content -Raw (Join-Path $PSScriptRoot 'thunderstore.toml')
+    if ($metadata.ConstructorArguments[2].Value -ne $manifest.version_number -or $assemblyVersion -ne $manifest.version_number -or
+        $thunderstore -cnotmatch ('(?m)^versionNumber = "' + [regex]::Escape($assemblyVersion) + '"\r?$')) { throw 'Version mismatch' }
     $game = $resolver.Resolve(($assembly.MainModule.AssemblyReferences | Where-Object Name -eq 'Assembly-CSharp'))
     $current = $game.MainModule.GetType('SteamLobbyManager').Fields | Where-Object { $_.Name -ceq 'currentLobby' -and $_.FieldType.FullName -ceq 'Steamworks.Data.Lobby' }
     if (!$current) { throw 'Steam currentLobby field changed' }
-    foreach ($field in @(@('MenuElementRegion','regionCode'), @('DataDirector','networkRegion'))) {
+    foreach ($field in @(@('MenuElementRegion','regionCode'), @('DataDirector','networkRegion'), @('MenuManager','lastHoverMenuID'))) {
         if (!($game.MainModule.GetType($field[0]).Fields | Where-Object { $_.Name -ceq $field[1] -and $_.FieldType.FullName -eq 'System.String' })) { throw "Missing region field $field" }
     }
     $scroll = @($game.MainModule.GetType('MenuScrollBox').Methods | Where-Object Name -ceq RecalculateScrollHeight)
@@ -99,13 +104,13 @@ try {
         if (!$method.HasBody) { continue }
         foreach ($instruction in $method.Body.Instructions) {
             $callee = $instruction.Operand
-            if ($callee -isnot [Mono.Cecil.MethodReference] -or $callee.DeclaringType.FullName -ne 'Steamworks.Data.Lobby' -or $callee.Name -notin 'GetData','SetData') { continue }
+            if ($callee -isnot [Mono.Cecil.MethodReference] -or $callee.DeclaringType.FullName -ne 'Steamworks.Data.Lobby' -or $callee.Name -notin 'GetData','SetData','DeleteData') { continue }
             $keys = @($method.Body.Instructions | Where-Object { $_.OpCode.Name -eq 'ldstr' } | ForEach-Object Operand)
             if (($method.DeclaringType -ne $sync -and $method.DeclaringType.DeclaringType -ne $sync) -or $keys -cnotcontains 'BCS.Config') { throw "Unexpected lobby metadata access in $method" }
             $callee.Name
         }
     }
-    if (($accesses | Sort-Object) -join ',' -ne 'GetData,SetData') { throw 'Expected exactly one metadata read and one write site' }
+    if (($accesses | Sort-Object) -join ',' -ne 'DeleteData,GetData,SetData') { throw 'Expected one metadata deletion, read and write site each' }
     foreach ($reference in $assembly.MainModule.GetMemberReferences()) {
         if ($reference.DeclaringType.FullName -eq 'SteamLobbyManager' -and $reference.Name -eq 'instance') { [void]$reference.Resolve(); continue }
         if ($reference.DeclaringType.FullName -in @('SteamLobbyManager','MenuPageMain','MenuPageLobby','MenuPagePassword','NetworkConnect','GameManager','RunManager','NetworkManager','UnityEngine.GUIUtility')) { throw "Unexpected gameplay reference $reference" }

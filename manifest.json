@@ -1,6 +1,6 @@
 {
   "name": "BetterCustomServer",
-  "version_number": "0.5.9",
+  "version_number": "0.5.11",
   "website_url": "https://github.com/LeonYew-Ley/BetterCustomServer",
   "description": "Custom Photon server settings for R.E.P.O. 0.5.4, including China PUN. Both host and players must install the same version; the host configures it once.",
   "dependencies": ["BepInEx-BepInExPack-5.4.2305"]

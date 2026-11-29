@@ -52,6 +52,7 @@ namespace BetterCustomServer
 
         private IEnumerator Start()
         {
+            if (!BetterCustomServer.EnableMod.Value) yield break;
             var server = PhotonNetwork.PhotonServerSettings;
             var settings = server ? server.AppSettings : null;
             var deadline = Time.realtimeSinceStartup + MenuBudgetSeconds;
@@ -61,7 +62,7 @@ namespace BetterCustomServer
                 if (Rows.Count > (china ? 1 : 0)) StartCoroutine(Discover(false, settings));
                 if (china) StartCoroutine(Discover(true, settings));
             }
-            while (Time.realtimeSinceStartup < deadline && (clients.Count > 0 || pending.Count > 0 || active.Count > 0))
+            while (BetterCustomServer.EnableMod.Value && Time.realtimeSinceStartup < deadline && (clients.Count > 0 || pending.Count > 0 || active.Count > 0))
             {
                 UpdatePings();
                 while (pending.Count > 0 && Volatile.Read(ref runningPings) < ParallelPings)
@@ -120,7 +121,7 @@ namespace BetterCustomServer
             {
                 var deadline = Time.realtimeSinceStartup + DiscoverySeconds;
                 bool connected = TryConnect(client);
-                while (connected && client.State != ClientState.Disconnected && Time.realtimeSinceStartup < deadline)
+                while (BetterCustomServer.EnableMod.Value && connected && client.State != ClientState.Disconnected && Time.realtimeSinceStartup < deadline)
                 {
                     if (!TryPoll(client, out var regions)) break;
                     if (regions != null)

@@ -13,6 +13,7 @@ namespace BetterCustomServer
     {
         internal const string Key = "BCS.Config";
         private static readonly AccessTools.FieldRef<SteamLobbyManager, Lobby> CurrentLobby = AccessTools.FieldRefAccess<SteamLobbyManager, Lobby>("currentLobby");
+        private static Lobby publishedLobby;
 
         internal enum Role { None, Owner, Member }
 
@@ -26,26 +27,41 @@ namespace BetterCustomServer
 
         internal static void OnCreated(Result result, Lobby lobby)
         {
-            if (result == Result.OK && GetRole(lobby) == Role.Owner) Publish(lobby, Local());
+            if (BetterCustomServer.EnableMod.Value && result == Result.OK && GetRole(lobby) == Role.Owner) Publish(lobby, Local());
         }
 
         private static ServerConfig Local() => ServerConfig.Local(@"C:\", RegionMenu.LocalCustomRegion, BetterCustomServer.Log.LogWarning);
 
         private static void Publish(Lobby lobby, ServerConfig settings)
         {
-            if (!lobby.SetData(Key, settings.Serialize())) BetterCustomServer.Log.LogWarning("Steam rejected BCS.Config. Guests may not reach this server.");
+            if (lobby.SetData(Key, settings.Serialize())) publishedLobby = lobby;
+            else BetterCustomServer.Log.LogWarning("Steam rejected BCS.Config. Guests may not reach this server.");
         }
+
+        internal static void ClearPublished()
+        {
+            if (GetRole(publishedLobby) == Role.Owner && !publishedLobby.DeleteData(Key))
+                BetterCustomServer.Log.LogWarning("Steam could not remove BCS.Config from the current lobby.");
+        }
+
+        internal static void OnDataChanged(Lobby lobby)
+        {
+            if (!BetterCustomServer.EnableMod.Value && lobby.Id == publishedLobby.Id && !string.IsNullOrEmpty(Read(lobby))) ClearPublished();
+        }
+
+        private static string Read(Lobby lobby) => lobby.GetData(Key);
 
         internal static ServerConfig Resolve()
         {
             var lobby = SteamLobbyManager.instance && SteamClient.IsValid ? CurrentLobby(SteamLobbyManager.instance) : default;
             var role = GetRole(lobby);
             if (lobby.Id.IsValid && role == Role.None) return new ServerConfig();
-            return Select(role, () => lobby.GetData(Key), Local, settings => Publish(lobby, settings), BetterCustomServer.Log.LogWarning);
+            return Select(role, () => Read(lobby), Local, settings => Publish(lobby, settings), BetterCustomServer.Log.LogWarning);
         }
 
         internal static ServerConfig Select(Role role, Func<string> readMetadata, Func<ServerConfig> readLocal, Action<ServerConfig> publish, Action<string> warn)
         {
+            if (!BetterCustomServer.EnableMod.Value) return new ServerConfig();
             if (role == Role.Member)
             {
                 var remote = ServerConfig.Parse(readMetadata(), warn);
@@ -72,12 +88,14 @@ namespace BetterCustomServer
             if (id == null) return Fallback(customRegion, warn);
             return new ServerConfig {
                 Region = customRegion, GameId = id,
-                VoiceId = BetterCustomServer.UseVoice.Value ? ReadLocalId(BetterCustomServer.VoiceId, directory, "PhotonVoice.txt") : null
+                VoiceId = BetterCustomServer.UseVoice.Value ? LocalVoiceId(directory) : null
             };
         }
 
-        internal static string LocalGameId(string directory, bool china) => ReadLocalId(china ? BetterCustomServer.ChinaId : BetterCustomServer.GlobalId,
-            directory, china ? "PhotonPunChina.txt" : "PhotonPunGlobal.txt");
+        internal static string LocalGameId(string directory, bool china, bool throwOnError = false) => ReadLocalId(china ? BetterCustomServer.ChinaId : BetterCustomServer.GlobalId,
+            directory, china ? "PhotonPunChina.txt" : "PhotonPunGlobal.txt", throwOnError);
+
+        internal static string LocalVoiceId(string directory, bool throwOnError = false) => ReadLocalId(BetterCustomServer.VoiceId, directory, "PhotonVoice.txt", throwOnError);
 
         private static ServerConfig Fallback(string region, Action<string> warn)
         {
@@ -86,10 +104,10 @@ namespace BetterCustomServer
             return new ServerConfig { Region = region };
         }
 
-        private static string ReadLocalId(ConfigEntry<string> entry, string directory, string file)
+        private static string ReadLocalId(ConfigEntry<string> entry, string directory, string file, bool throwOnError)
         {
             try { return BetterCustomServer.ReadId(entry, directory, file); }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is FormatException) { return null; }
+            catch (Exception error) when (!throwOnError && (error is IOException || error is UnauthorizedAccessException || error is FormatException)) { return null; }
         }
 
         internal string Serialize()

@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace BetterCustomServer
 {
-    [BepInPlugin("errorawa.repo.customserver", "BetterCustomServer", "0.5.9")]
+    [BepInPlugin("errorawa.repo.customserver", "BetterCustomServer", "0.5.11")]
     [BepInDependency(MenuLibSettings.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     public class BetterCustomServer : BaseUnityPlugin
     {
@@ -19,6 +19,7 @@ namespace BetterCustomServer
         internal static readonly string[] RegionCodes = { "asia", "au", "cae", "eu", "hk", "in", "jp", "ru", "rue", "za", "sa", "kr", "tr", "uae", "us", "usw", "ussc", "cn" };
         internal static ConfigEntry<string> GlobalId, ChinaId, VoiceId;
         internal static ConfigEntry<bool> UseVoice;
+        internal static ConfigEntry<bool> EnableMod;
         internal static readonly Dictionary<string, ConfigEntry<bool>> Regions = new Dictionary<string, ConfigEntry<bool>>();
         internal static ManualLogSource Log;
 
@@ -30,10 +31,25 @@ namespace BetterCustomServer
             try { harmony.PatchAll(typeof(BetterCustomServer).Assembly); }
             catch { harmony.UnpatchSelf(); throw; }
             SteamMatchmaking.OnLobbyCreated += LobbyConfigSync.OnCreated;
+            SteamMatchmaking.OnLobbyDataChanged += LobbyConfigSync.OnDataChanged;
+            EnableMod.SettingChanged += OnEnableModChanged;
             if (Chainloader.PluginInfos.TryGetValue(MenuLibSettings.Guid, out var menuLib)) MenuLibSettings.TryRegister(menuLib?.Instance);
         }
 
-        private void OnDestroy() => SteamMatchmaking.OnLobbyCreated -= LobbyConfigSync.OnCreated;
+        private void OnDestroy()
+        {
+            SteamMatchmaking.OnLobbyCreated -= LobbyConfigSync.OnCreated;
+            SteamMatchmaking.OnLobbyDataChanged -= LobbyConfigSync.OnDataChanged;
+            EnableMod.SettingChanged -= OnEnableModChanged;
+        }
+
+        private static void OnEnableModChanged(object sender, EventArgs args)
+        {
+            if (EnableMod.Value) return;
+            RegionMenu.ResetSelection();
+            PhotonPatches.ResetRoute();
+            LobbyConfigSync.ClearPublished();
+        }
 
         private static void Bind(ConfigFile config)
         {
@@ -45,6 +61,7 @@ namespace BetterCustomServer
                 config.Remove(config.Bind("Debug", "Language", "", "").Definition);
                 config.Remove(config.Bind("Server", "Max Player Count", 8, "").Definition);
                 config.Remove(config.Bind("Debug", "Log Output", true, "").Definition);
+                EnableMod = config.Bind("Server", "Enable Mod", true, "Enable custom regions, Photon routing and lobby sync. Reopen the region menu after changing this setting.");
                 GlobalId = config.Bind("Server", "Photon Pun Global AppId", "", "Your global Photon PUN application ID.");
                 ChinaId = config.Bind("Server", "Photon Pun China AppId", "", "Your China PUN application ID for custom.cn.");
                 VoiceId = config.Bind("Server", "Photon Voice AppId", "", "Optional global Photon Voice application ID.");

@@ -1,23 +1,27 @@
 # 技术说明与排错
 
-适用于 BetterCustomServer 0.5.9 和 R.E.P.O. 0.5.4。 [安装与设置](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/README.md)
+适用于 BetterCustomServer 0.5.11 和 R.E.P.O. 0.5.4。 [安装与设置](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/README.md)
 
 ## 地区菜单与 Harmony 挂钩
 
 | 目标 | 作用 |
 |---|---|
-| `MenuPageRegions.GetRegions` 的 `MoveNext` | Transpiler 将官方地区发现的 `ConnectUsingSettings` 调用标记为原生连接。游戏按原顺序创建 **Pick Best Region** 和官方行。第二次 `PhotonNetwork.Disconnect()` 后，使用迭代器中的最后一行位置追加自建行，再由游戏重算滚动区。 |
-| `MenuPageRegions.PickRegion` | 前缀识别 `custom.` 和 18 个已知地区码，记录已启用的自建选择，再把普通地区码传给游戏。普通地区和 Pick Best Region 会清除上一次自建选择。 |
-| `LoadBalancingClient.ConnectUsingSettings` | 在游戏和语音连接前应用路由。自建路由使用复制后的 `AppSettings`。客户端再次连接时恢复插件上一次应用的 NameServer，官方地区发现始终使用原生设置。 |
+| `MenuPageRegions.GetRegions` 的 `MoveNext` | 在官方发现开始前读取当前配置。自建列表从原生起点以 32 单位行距生成，然后继续执行原生滚动高度重算和淡入。回退时执行完整的官方发现及渲染流程，并将发现用的 `ConnectUsingSettings` 标记为原生连接。 |
+| `MenuPageRegions.PickRegion` | 前缀识别 `custom.` 和 18 个已知地区码，在进程内标记当前自建选择，再把普通地区码传给游戏。普通地区和 Pick Best Region 会清除当前自建选择。 |
+| `LoadBalancingClient.ConnectUsingSettings` | 在游戏和语音连接前应用路由。自建路由使用复制后的 `AppSettings`。客户端再次连接时清理插件上一次应用的 NameServer 和认证覆盖，官方地区发现始终使用原生设置。 |
 | `VoiceFollowClient.ConnectOrJoinVoice` | 自建模式下，缺少 Voice AppId 或本机关闭自建语音时，跳过 `PunVoiceClient` 的语音连接。 |
 
-原生地区来自 `RegionHandler.EnabledRegions`，显示原生 `Region.Ping`。游戏把普通地区码写入 `DataDirector.networkRegion`。插件根据运行时的自建选择、开关和原生地区码决定是否发布自建模式。全部开关关闭时沿用官方列表。已启用的自建行在官方列表生成后出现，可以在自己的测速结束前选择。
+`Enable Mod` 开启且配置有效时，菜单只显示已开启且有对应 PUN AppId 的自建地区。首次焦点落在首个自建行，延迟在后台更新。在模组管理器中停用时，BepInEx 完全不加载插件。
+
+全部 18 项关闭、已开启的地区没有可用 PUN AppId，或读取 AppId 时出现格式或文件错误，都会触发原生列表回退，并记录原因。原生列表包含 **Pick Best Region** 和 `RegionHandler.EnabledRegions`。插件使用游戏写入的 `DataDirector.networkRegion` 和进程内的选择标记决定是否发布自建模式。
 
 ## MenuLib 与 BepInEx 配置
 
 MenuLib 是软依赖（GUID `nickklmao.menulib`）。插件反射校验 `MenuAPI` 的设置注册、按钮、弹页和开关方法，以及弹页的追加行、打开和关闭方法。类型、参数、返回值或调用不兼容时静默停用集成。REPOConfig 的 BepInEx 复选框和 cfg 始终使用同一组设置。
 
-`[Custom Regions]` 段含 18 个布尔项，默认开启 `hk` 和 `cn`。重开地区菜单后重新读取。禁用当前自建选项后，房主下次连接会发布官方模式。房员跟随大厅配置，本机地区开关只控制本机菜单。
+`[Server]` 的 `Enable Mod` 默认开启。在 **REPOConfig → Better Custom Server → Server** 保存后即时生效，重开地区菜单可看到新列表。关闭时停止自建地区探测，清除自建选区和路由，并清理当前房主发布的 `BCS.Config`。游戏和语音在下次连接时使用原生设置。当前已建立的会话持续到断开，切换后可回配置页重新开启。
+
+`[Custom Regions]` 段含 18 个布尔项，默认开启 `hk` 和 `cn`。重开地区菜单后重新读取。关闭单个当前自建选项后，房主下次连接会发布官方模式。`Enable Mod` 开启时，房员跟随大厅配置，本机的 18 个地区开关只控制本机菜单。
 
 ## 自建地区延迟
 
@@ -27,7 +31,7 @@ MenuLib 是软依赖（GUID `nickklmao.menulib`）。插件反射校验 `MenuAPI
 
 ## Steam 大厅元数据
 
-房主创建大厅和发起游戏连接时写入 `BCS.Config`。载荷为 JSON 对象，最大读取长度为 2048 字符。常见载荷如下。
+房主开启 `Enable Mod` 时，在创建大厅和发起游戏连接时写入 `BCS.Config`。房员开启 `Enable Mod` 时才读取。载荷为 JSON 对象，最大读取长度为 2048 字符。常见载荷如下。
 
 | 场景 | 载荷 |
 |---|---|
@@ -41,7 +45,7 @@ MenuLib 是软依赖（GUID `nickklmao.menulib`）。插件反射校验 `MenuAPI
 
 | 症状 | 检查与行为 |
 |---|---|
-| 自建选项缺失 | 检查 `[Custom Regions]`，重开地区菜单，等待官方行生成。MenuLib 弹页打不开时，用 REPOConfig 或 cfg。 |
+| 自建选项缺失 | 检查 `[Custom Regions]` 和对应的 PUN AppId，重开菜单。出现官方列表时查阅 BepInEx 日志中的原因。MenuLib 弹页打不开时，用 REPOConfig 或 cfg。 |
 | 自建延迟显示 `>999` | 检查本机 PUN AppId 对应的产品、地区权限和网络。房员可以在本机 AppId 为空时照常跟随房主加入。 |
 | 选了自建地区但回到官方 | PUN AppId 缺失、格式无效或无法读取时，游戏与语音按同一区域回退并记录配置项。非空 cfg 值优先，留空时才查找 `C:\PhotonPunGlobal.txt`、`C:\PhotonPunChina.txt` 或 `C:\PhotonVoice.txt`。 |
 | 好友进了大厅但连不上 | 核对版本与房主日志中的 `BCS.Config` 写入。元数据缺失或损坏时用原生连接。语法有效的 AppId 若未开通所选区域，Photon 仍可拒绝连接。填入游戏自带 AppId 会被插件拒绝。 |
@@ -53,7 +57,7 @@ MenuLib 是软依赖（GUID `nickklmao.menulib`）。插件反射校验 `MenuAPI
 
 | 模组 | 已知情况 |
 |---|---|
-| MenuLib 2.6.3 | 会挂钩 `MenuPageRegions.Start`。0.5.9 使用迭代器的 `MoveNext` 挂钩，设置页调用另走软依赖反射。已离线核对 API 签名。 |
+| MenuLib 2.6.3 | 先挂钩 `MenuPageRegions.Start`，调用原方法并触发扩展组件。BetterCustomServer 在随后执行的 `GetRegions.MoveNext` 切换列表，设置页调用走软依赖反射。 |
 | NajLobby / JustRetry 1.1.2 | 高冲突风险。其 `PickRegion` 前缀可直接开房并跳过原方法，失败重试会恢复地区快照。插件声明自己的选区前缀优先执行，完整失败重试待联机验证。 |
 | LateJoinPlus 1.2.2 | 可用于晚加入和玩家管理。检查过的补丁涉及 `NetworkConnect.OnJoinedRoom`、`OnConnectedToMaster`，仍待联机验证。 |
 | SaveProtectSimple 1.1.5 | 可用于存档保护。检查过的补丁涉及存档删除、新游戏和回主菜单，地区菜单冲突风险较低。 |
