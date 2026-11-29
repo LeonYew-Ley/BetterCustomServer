@@ -1,0 +1,29 @@
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "LeonYew"
+name = "BetterCustomServer"
+versionNumber = "0.5.8"
+description = "Custom Photon server settings for R.E.P.O. 0.5.4, including China PUN. Both host and players must install the same version; the host configures it once."
+websiteUrl = "https://github.com/LeonYew-Ley/BetterCustomServer"
+containsNsfwContent = false
+
+[package.dependencies]
+BepInEx-BepInExPack = "5.4.2305"
+
+[build]
+icon = "./icon.png"
+readme = "./README.md"
+outdir = "./dist"
+
+[[build.copy]]
+source = "./bin/Release/net48/BetterCustomServer.dll"
+target = "BepInEx/plugins/BetterCustomServer/BetterCustomServer.dll"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["repo"]
+
+[publish.categories]
+repo = ["mods", "tools"]
