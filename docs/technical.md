@@ -1,116 +1,66 @@
 # 技术说明与排错
 
-本文面向维护者。普通安装和设置请看仓库根目录的 `README.md`。
+适用于 BetterCustomServer 0.5.9 和 R.E.P.O. 0.5.4。 [安装与设置](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/README.md)
 
-## 实现范围
+## 地区菜单与 Harmony 挂钩
 
-插件只负责 Photon 连接参数，不接管大厅、邀请、人数、密码、存档或晚加入逻辑。
+| 目标 | 作用 |
+|---|---|
+| `MenuPageRegions.GetRegions` 的 `MoveNext` | Transpiler 将官方地区发现的 `ConnectUsingSettings` 调用标记为原生连接。游戏按原顺序创建 **Pick Best Region** 和官方行。第二次 `PhotonNetwork.Disconnect()` 后，使用迭代器中的最后一行位置追加自建行，再由游戏重算滚动区。 |
+| `MenuPageRegions.PickRegion` | 前缀识别 `custom.` 和 18 个已知地区码，记录已启用的自建选择，再把普通地区码传给游戏。普通地区和 Pick Best Region 会清除上一次自建选择。 |
+| `LoadBalancingClient.ConnectUsingSettings` | 在游戏和语音连接前应用路由。自建路由使用复制后的 `AppSettings`。客户端再次连接时恢复插件上一次应用的 NameServer，官方地区发现始终使用原生设置。 |
+| `VoiceFollowClient.ConnectOrJoinVoice` | 自建模式下，缺少 Voice AppId 或本机关闭自建语音时，跳过 `PunVoiceClient` 的语音连接。 |
 
-当前 DLL 只有两个 Harmony 前置补丁：
+原生地区来自 `RegionHandler.EnabledRegions`，显示原生 `Region.Ping`。游戏把普通地区码写入 `DataDirector.networkRegion`。插件根据运行时的自建选择、开关和原生地区码决定是否发布自建模式。全部开关关闭时沿用官方列表。已启用的自建行在官方列表生成后出现，可以在自己的测速结束前选择。
 
-- `Photon.Realtime.LoadBalancingClient.ConnectUsingSettings`：在游戏或语音连接前替换 AppId、区域和 NameServer。
-- `Photon.Voice.VoiceFollowClient.ConnectOrJoinVoice`：在语音被禁用或没有 Voice AppId 时跳过连接。
+## MenuLib 与 BepInEx 配置
 
-插件 GUID 保持为 `errorawa.repo.customserver`，包内部名保持为 `BetterCustomServer`。
+MenuLib 是软依赖（GUID `nickklmao.menulib`）。插件反射校验 `MenuAPI` 的设置注册、按钮、弹页和开关方法，以及弹页的追加行、打开和关闭方法。类型、参数、返回值或调用不兼容时静默停用集成。REPOConfig 的 BepInEx 复选框和 cfg 始终使用同一组设置。
 
-## 连接路由
+`[Custom Regions]` 段含 18 个布尔项，默认开启 `hk` 和 `cn`。重开地区菜单后重新读取。禁用当前自建选项后，房主下次连接会发布官方模式。房员跟随大厅配置，本机地区开关只控制本机菜单。
 
-`cn` 区域：
+## 自建地区延迟
 
-- 游戏：`ns.photonengine.cn`，使用 `Photon Pun China AppId`。
-- 语音：`ns.photonengine.io`，使用 `Photon Voice AppId` 和 `hk`。
-- 缺少中国区 AppId：记录警告，游戏回退到国际区 `hk`。
+- 按需要创建国际区和中国区各一个独立 `LoadBalancingClient`，使用本机 PUN AppId 调用 `ConnectToNameServer()`。查询从 `ns.photonengine.io` 或 `ns.photonengine.cn` 获取开放地区及端点，成功、失败或超时都会释放查询连接。
+- `RegionPinger` 在后台测量已开放的端点，跨菜单最多 4 路并发。NameServer 查询和每个地区探测各限时 8 秒，整页自建探测限时 45 秒。主线程逐行更新 `…`、毫秒数或 `>999`。
+- 菜单停用或销毁时，组件停止协程、断开独立客户端、清空队列并取消已启动的探测。Photon 探测在当前 DNS 查询或单次采样返回后结束并释放 socket。未退出的探测仍占用并发名额，完成回调只更新探测状态和计数。关闭动画期间的组件会随旧页面销毁，重开会创建新页面及探测组件。
 
-其他区域：
+## Steam 大厅元数据
 
-- 游戏和语音分别使用各自 AppId，并连接同一个 `Server Region`。
-- `FixedRegion` 在连接时设置；区域发现页面使用空 `FixedRegion`，避免覆盖游戏自己的选服流程。
+房主创建大厅和发起游戏连接时写入 `BCS.Config`。载荷为 JSON 对象，最大读取长度为 2048 字符。常见载荷如下。
 
-AppId 必须是自己项目里的 GUID。插件会拒绝 REPO 自带的 PUN AppId，避免误用官方应用。
+| 场景 | 载荷 |
+|---|---|
+| 官方选区或最佳地区 | `{"mode":"Official"}` |
+| 自建 AppId 无法使用，按同区回退 | `{"mode":"Official","region":"cn"}` |
+| 自建服务器 | `{"mode":"Custom","region":"cn","gameAppId":"<China PUN GUID>","voiceAppId":"<global Voice GUID>"}` |
 
-## 房主配置同步
+`region` 使用普通地区码。自建模式要求 `region` 和有效的 `gameAppId`，没有 Voice AppId 时 `voiceAppId` 为空字符串。房员在连接前读取元数据。房员自己的 `Use Voice Server` 仍可关闭自建语音。大厅成员可以读取 AppId。
 
-插件订阅 `SteamMatchmaking.OnLobbyCreated`，只在创建成功且当前用户是大厅所有者时发布配置。
+## 回退与排错
 
-大厅元数据键：
+| 症状 | 检查与行为 |
+|---|---|
+| 自建选项缺失 | 检查 `[Custom Regions]`，重开地区菜单，等待官方行生成。MenuLib 弹页打不开时，用 REPOConfig 或 cfg。 |
+| 自建延迟显示 `>999` | 检查本机 PUN AppId 对应的产品、地区权限和网络。房员可以在本机 AppId 为空时照常跟随房主加入。 |
+| 选了自建地区但回到官方 | PUN AppId 缺失、格式无效或无法读取时，游戏与语音按同一区域回退并记录配置项。非空 cfg 值优先，留空时才查找 `C:\PhotonPunGlobal.txt`、`C:\PhotonPunChina.txt` 或 `C:\PhotonVoice.txt`。 |
+| 好友进了大厅但连不上 | 核对版本与房主日志中的 `BCS.Config` 写入。元数据缺失或损坏时用原生连接。语法有效的 AppId 若未开通所选区域，Photon 仍可拒绝连接。填入游戏自带 AppId 会被插件拒绝。 |
+| 自建语音连不上 | 确认国际区 Voice AppId 和本机开关。中国区游戏走中国区 PUN，语音固定用国际区 `hk`。其他自建地区的语音使用同一地区。 |
 
-```text
-BCS.Config
-```
+旧版 `Server Region` 值保留在 cfg，供切回旧版使用。迁移会移除旧的 `Use China Server`、`Max Player Count`、`Language` 和 `Log Output` 绑定。
 
-JSON 字段：
+## 兼容性
 
-```json
-{
-  "globalAppId": "...",
-  "chinaAppId": "...",
-  "voiceAppId": "...",
-  "region": "hk",
-  "china": false
-}
-```
+| 模组 | 已知情况 |
+|---|---|
+| MenuLib 2.6.3 | 会挂钩 `MenuPageRegions.Start`。0.5.9 使用迭代器的 `MoveNext` 挂钩，设置页调用另走软依赖反射。已离线核对 API 签名。 |
+| NajLobby / JustRetry 1.1.2 | 高冲突风险。其 `PickRegion` 前缀可直接开房并跳过原方法，失败重试会恢复地区快照。插件声明自己的选区前缀优先执行，完整失败重试待联机验证。 |
+| LateJoinPlus 1.2.2 | 可用于晚加入和玩家管理。检查过的补丁涉及 `NetworkConnect.OnJoinedRoom`、`OnConnectedToMaster`，仍待联机验证。 |
+| SaveProtectSimple 1.1.5 | 可用于存档保护。检查过的补丁涉及存档删除、新游戏和回主菜单，地区菜单冲突风险较低。 |
 
-房主在已有大厅发起游戏连接时也会重新发布本地配置。房员在连接前读取并校验 JSON；大厅不存在、房主身份不明、键缺失或 JSON 无效时，回退到本地配置。
+## 构建与验证
 
-大厅成员可以读到 AppId。AppId 不是账号密码，但它标识 Photon 项目；不要把它当作秘密令牌使用。
-
-## 配置优先级
-
-1. 房员所在大厅的 `BCS.Config`。
-2. 房员本地 `REPOConfig` / cfg。
-3. 旧版 `C:\Photon*.txt` 文件。
-4. 游戏原生 Photon 连接。
-
-房主始终以本地配置为准，并在建房或发起连接时发布。
-
-## 与 JustRetry / LateJoinPlus 共存
-
-本机检查的是 NajLobby（JustRetry）1.1.2 和 LateJoinPlus 1.2.2。
-
-- 未发现与本插件相同的 Harmony 补丁目标。
-- `INVITE`、重试、晚加入和玩家管理仍由这些模组及游戏本身负责。
-- 这些模组更新后可能新增大厅或网络补丁，升级后应重新核对补丁目标。
-
-## 排错
-
-### 房间能建，但房员连接超时
-
-- 房主和房员必须使用相同版本的 BetterCustomServer。
-- 确认房主填的是自己的 Photon AppId，不是 REPO 自带 AppId。
-- 使用 `cn` 时，确认 Photon 控制台已显示中国区权限。
-- 修改配置后重建大厅，不要沿用旧大厅。
-
-### 房员没有读到房主配置
-
-- 确认房主创建大厅后没有立刻修改本地配置。
-- 查看房主日志里是否有 `BCS.Config` 写入失败警告。
-- 让房员重新进大厅；配置只在连接前读取。
-- 旧版房主不会发布 `BCS.Config`，房员需要在本地填写匹配配置。
-
-### 语音没有声音
-
-- 房员的 `Use Voice Server` 必须开启。
-- 房主要提供可用的 `Photon Voice AppId`。
-- `cn` 区域语音仍走国际区 `hk`；中国区云当前不提供 Photon Voice。
-- 只连接游戏、不需要语音时，把 Voice AppId 留空即可。
-
-### 区域列表和实际延迟不一致
-
-REPO 原生区域页不会被替换。插件在 `ConnectUsingSettings` 阶段覆盖实际连接参数，因此以 `Server Region` 和房间连接结果为准。
-
-### 旧配置迁移
-
-旧版的 `Use China Server`、带空格的区域值和 `Language` 设置会在绑定配置时清理或迁移。旧的 C 盘 txt 只作为本地回退，不再要求存在。
-
-## 构建与检查
-
-环境要求：
-
-- Windows
-- .NET SDK
-- .NET Framework 4.8 Targeting Pack
-- R.E.P.O. 0.5.4
-- BepInEx 5.4.23.5
+需要 Windows、.NET SDK、.NET Framework 4.8 Targeting Pack、R.E.P.O. 0.5.4 和 BepInExPack 5.4.2305。默认从本机 Steam 安装目录及 Gale 缓存读取程序集。构建可用 `-p:GameDir=...` 和 `-p:BepInExCore=...` 覆盖路径，验证脚本支持 `-GameDir` 和 `-BepInExCore`。
 
 ```powershell
 dotnet build -c Release
@@ -118,39 +68,4 @@ pwsh -NoProfile -File .\Verify-Build.ps1
 pwsh -NoProfile -File .\Verify-AppIds.ps1
 ```
 
-默认从 `D:\SteamLibrary\steamapps\common\REPO` 和 Gale 的 BepInExPack 缓存读取程序集。可用 `-GameDir`、`-BepInExCore` 指向其他位置。
-
-## 尚未实现的方案
-
-### 官方 / 自定义服务器切换
-
-当前行为是“有自建 AppId 就覆盖，没有就沿用官方连接”。如果要加显式开关，建议使用三态而不是布尔值：
-
-```text
-Official / Custom / Auto
-```
-
-这样能表达“只用官方”“只用自建”“有配置才自建”。实现时需要在两个 Harmony 前缀里统一判断，并避免 `cn` NameServer 在切回官方后残留。运行时切换还必须重建 Photon 连接；不能只改配置就让房间中途换服务器。
-
-风险：
-
-- 大厅配置同步需要同样携带模式，否则房主和房员可能一边官方、一边自建。
-- 语音连接和大厅元数据必须在同一次连接流程里切换。
-- 切回官方时要清理 `NameServerHost`，否则可能继续访问 `ns.photonengine.cn`。
-
-### 合并官方和自定义区域列表
-
-当前 `Server Region` 是独立的纯区域码列表，不修改 REPO 原生菜单。
-
-合并列表的可行方向：
-
-- 在原生区域菜单中追加自定义项，并让 `ConnectUsingSettings` 识别新项。
-- 保留原生区域页，只把“实际连接区域”映射到配置值。
-
-风险：
-
-- JustRetry 也修改区域选择和菜单；直接 patch `MenuPageRegions` 容易冲突。
-- 原生菜单使用游戏自己的区域枚举和延迟探测，混入自定义项后需要单独定义显示文本、排序和 ping 行为。
-- 连接失败时的回退路径会比现在复杂。
-
-本轮不实现切换或合并列表。优先保持当前的独立 `Server Region`，除非实机证明玩家确实需要从原生菜单直接选择自建区域。
+离线检查涵盖 Harmony 绑定、地区开关、路由、回退和大厅元数据。菜单关闭、重开、切区、实际延迟及双机联机需要游戏内验收。

@@ -1,113 +1,81 @@
 # BetterCustomServer
 
-**R.E.P.O. 0.5.4 自定义 Photon 服务器，支持国际区与中国区。**
+BetterCustomServer 让 R.E.P.O. 0.5.4 的房主使用自己的 Photon 服务器，支持国际区和中国区。房主配置一次，房员通过 Steam 邀请加入时自动跟随。游戏原有的官方地区仍可选。
 
-**Both host and players must install the same version.**
-**房主和房员都安装同一版本。**
+**Both host and players must install the same version.** 房主和房员都要安装同一版本。
 
-Thunderstore 包名：`LeonYew-BetterCustomServer`。
+## 安装
 
-## 介绍
+在 Gale 或 Thunderstore Mod Manager 安装 `LeonYew-BetterCustomServer`。手动安装时，先装 BepInEx 5.4.2305，再将 `BetterCustomServer.dll` 放入 `BepInEx\plugins\BetterCustomServer\`。
 
-1. 允许玩家使用自己的 Photon Realtime / PUN AppId，包括中国区 `cn`。
-2. 房主配置一次，配置写入 Steam 大厅；房员加入时自动读取。
-3. 保留游戏原生 Steam 邀请、重试和晚加入流程，不接管大厅或人数。
-4. 可选 Photon Voice；每个玩家都可以单独关闭语音。
-5. 只修改 Photon 连接参数，不修改存档、密码、人数或玩家管理。
+MenuLib 和 REPOConfig 都是可选组件。MenuLib 提供游戏设置里的地区勾选页，REPOConfig 提供插件配置页。也可以在游戏关闭后直接编辑 `BepInEx\config\errorawa.repo.customserver.cfg`。
 
-## 安装方法
+## 房主设置
 
-用 Gale / Thunderstore Mod Manager 安装，或将 `BetterCustomServer.dll` 放到：
+1. 注册或登录 Photon，在控制台新建 **Photon Realtime / PUN** 应用并复制 AppId。需要自建语音时，再创建一个国际区 **Photon Voice** 应用。 [Photon 控制台](https://dashboard.photonengine.com/zh-CN)
+2. 如果要选 `custom.cn`，另外创建一个独立的 Realtime / PUN AppId 并申请中国区权限。收到开通确认后填入配置。 [中国区 Photon PUN 申请指南](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/docs/china-pun.md)
+3. 打开 **REPOConfig → BetterCustomServer → Server** 填写 AppId，或在 cfg 的 `[Server]` 段填写。
 
-```text
-BepInEx\plugins\BetterCustomServer\
-```
+| 配置段 | 设置 | 默认值及用途 |
+|---|---|---|
+| `[Server]` | `Photon Pun Global AppId` | 留空。填写国际区 Realtime / PUN AppId，用于除 `custom.cn` 之外的自建地区。 |
+| `[Server]` | `Photon Pun China AppId` | 留空。填写已开通中国区权限的 Realtime / PUN AppId，用于 `custom.cn`。 |
+| `[Server]` | `Photon Voice AppId` | 留空。可选的国际区 Voice AppId。`custom.cn` 的语音使用国际区 `hk`。 |
+| `[Server]` | `Use Voice Server` | `true`。允许自建语音。房主和房员各自可关闭，官方模式沿用游戏的语音设置。 |
+| `[Custom Regions]` | 下方 18 个地区码，每个对应一个开关 | `hk`、`cn` 默认开启，其余默认关闭。控制本机菜单显示和测速的 `custom.*` 行。 |
 
-### 一、创建 Photon 服务器
+旧版的 `C:\PhotonPunGlobal.txt`、`C:\PhotonPunChina.txt`、`C:\PhotonVoice.txt` 仍可读取。对应 cfg 字段留空时才会查找旧文件。
 
-1. 前往 [Photon Engine](https://www.photonengine.com/) 注册或登录。
-2. 进入 [Photon 控制台](https://dashboard.photonengine.com/)。
-3. 创建一个 **Photon Realtime / PUN** 应用，复制它的 AppId。
-4. 需要语音时，再创建一个 **Photon Voice** 应用并复制 AppId。
+## 选择地区并开房
 
-### 二、申请中国区 ID（可选）
+1. 在 **Settings → Custom Regions** 勾选要显示的自建地区。没有 MenuLib 时，用 **REPOConfig → BetterCustomServer → Custom Regions** 或编辑 cfg，例如在 `[Custom Regions]` 段填写 `eu = true`。三种方式共用配置，重新打开地区菜单即可看到变化。
+2. 在地区菜单选择普通地区或 **Pick Best Region** 使用官方 Photon。要使用自己的 AppId，就选择列表底部的 `custom.<地区码>`，例如 `custom.hk` 或 `custom.cn`。出现自建行后即可点击。
+3. 照常创建 Steam 大厅并邀请好友。要更换地区或 AppId，重新创建大厅再发邀请。
 
-只有使用 `cn` 区域时才需要。
+![游戏设置页底部的 CUSTOM REGIONS 入口](https://raw.githubusercontent.com/LeonYew-Ley/BetterCustomServer/main/docs/images/settings-menu.png)
 
-1. 在 Photon 控制台创建一个**独立**的 PUN AppId。
-2. 前往 [中国区光子云申请](https://vibrantlink.com/chinacloudapply)。
-3. AppId 类型选择 **Photon Realtime / PUN**，填入刚创建的 AppId。
-4. 填写项目资料并提交，等待确认邮件。
-5. 开通后，把中国区 AppId 填进 `Photon Pun China AppId`，并将 `Server Region` 设为 `cn`。
+在游戏设置页底部点击 **CUSTOM REGIONS** 打开弹页。
 
-完整步骤和官方链接见 [中国区 Photon PUN 申请指南](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/docs/china-pun.md)。
+![游戏设置中的 Custom Regions 弹页](https://raw.githubusercontent.com/LeonYew-Ley/BetterCustomServer/main/docs/images/custom-regions.png)
 
-### 三、配置设置
+弹页提供 18 个独立开关。
 
-进入游戏后打开 **REPOConfig → BetterCustomServer → Server**，或编辑：
+![0.5.8 地区列表顶部的 custom.hk 与 custom.cn，分别显示 384 ms 和 34 ms](https://raw.githubusercontent.com/LeonYew-Ley/BetterCustomServer/main/docs/images/region-list.png)
 
-```text
-BepInEx\config\errorawa.repo.customserver.cfg
-```
+以上截图取自 0.5.8，地区列表中的自建行当时位于顶部。0.5.9 将自建行放在官方地区之后。每行独立更新延迟，`…` 表示正在探测，数字是毫秒，`>999` 表示探测失败或没有可显示的结果。
 
-| 设置 | 用途 |
+可选地区码共 18 个：`asia`、`au`、`cae`、`eu`、`hk`、`in`、`jp`、`ru`、`rue`、`za`、`sa`、`kr`、`tr`、`uae`、`us`、`usw`、`ussc`、`cn`。自建连接需要你的 Photon 应用已开放相应地区。
+
+## 房员如何加入
+
+安装与房主相同的版本，接受 Steam 邀请即可。AppId 可以留空，地区开关也可以按自己的偏好设置。加入时插件从 Steam 大厅读取房主的 `BCS.Config`，自动使用房主选的模式和地区。想关闭自己的自建语音，就关闭 `Use Voice Server`。
+
+## 模式和回退
+
+| 场景 | 连接行为 |
 |---|---|
-| `Photon Pun Global AppId` | 国际区 Photon Realtime / PUN AppId。 |
-| `Photon Pun China AppId` | 已开通中国区权限的 PUN AppId。 |
-| `Photon Voice AppId` | 可选的国际区 Photon Voice AppId；不用语音时可以留空。 |
-| `Server Region` | 默认 `hk`。可选 `asia, au, cae, eu, hk, in, jp, ru, rue, za, sa, kr, tr, uae, us, usw, ussc, cn`。 |
-| `Use Voice Server` | 是否允许 Photon Voice，默认开启。 |
-
-## 用法
-
-### 房主
-
-1. 填好自己的 Photon AppId 和 `Server Region`。
-2. 创建 Steam 大厅，使用游戏的 `INVITE` / Steam 好友邀请。
-3. 修改配置后重建大厅，避免新旧连接参数混用。
-4. `cn` 区域使用中国区 PUN；语音自动走国际区 `hk`。
-
-### 房员
-
-1. 安装与房主相同的版本。
-2. 本地 AppId 可以留空。
-3. 通过房主的原生邀请加入；插件会在连接前读取大厅里的 `BCS.Config`。
-4. 想关闭语音时，把自己的 `Use Voice Server` 关掉。
-
-房员本地 AppId 不会覆盖有效的大厅配置。换到另一个房主的大厅时，会重新读取那个大厅的配置。
-
-## 区域与回退
-
-- `cn`：游戏连接 `ns.photonengine.cn`；当前中国区不提供 Photon Voice，因此语音走国际区 `hk`。
-- 其他区域：游戏和语音分别使用对应的国际区 AppId。
-- 选择 `cn` 但没填中国区 AppId：记录警告并回退到国际区 `hk`。
-- 没有可用 PUN AppId：房主沿用原生 Photon 连接。
-- 没有 Voice AppId 或关闭 `Use Voice Server`：不建立 Photon Voice 连接。
-
-旧版放在 `C:\PhotonPunGlobal.txt`、`C:\PhotonPunChina.txt`、`C:\PhotonVoice.txt` 的值仍可作为本地回退读取，但不再要求这些文件。
+| 普通地区或 Pick Best Region | 使用游戏自带 PUN 和语音设置。关闭全部自建地区开关后，菜单只显示官方选项。 |
+| `custom.cn` | 使用中国区 PUN。自建语音使用国际区 Voice AppId 和 `hk`。 |
+| 其他 `custom.*` | 使用国际区 PUN 和所选地区。自建语音使用国际区 Voice AppId 和相同地区。 |
+| 自建 PUN AppId 缺失、格式无效或无法读取 | 游戏和语音按所选地区回退到官方设置。能否连接取决于官方应用是否开放该地区。 |
+| 大厅配置缺失或无法解析 | 房员使用游戏原生连接。 |
+| 自建模式下没有可用的 Voice AppId，或关闭自建语音 | 跳过自建语音连接。 |
 
 ## 常见问题
 
-**能进大厅，但连接超时**
+- **找不到自建地区**。检查对应开关，再重新打开地区菜单。官方地区加载完成后，自建选项会出现在列表底部。
+- **自建行显示 `>999`**。确认本机填写了对应 PUN AppId、应用已开放该地区，并检查网络。房员本地留空时仍可跟随大厅里的房主配置。
+- **进了大厅但连接超时**。确认双方版本一致，房主使用自己的 AppId，应用开放了所选地区。`custom.cn` 需要先收到中国区开通确认。然后请房主重建大厅。
+- **自建语音连不上**。检查房主的国际区 Voice AppId，以及双方各自的 `Use Voice Server`。 [技术说明与排错](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/docs/technical.md)
 
-先确认房主和房员版本一致，再确认房主填的是自己的 Photon AppId，不是 REPO 自带 AppId。`cn` 还需要单独开通中国区权限。
+## 其他模组
 
-**区域页显示的延迟和实际不符**
-
-原生区域页只是 REPO 的界面；本插件实际使用 `Server Region`。以房间连接和 BepInEx 日志为准。
-
-**语音连不上**
-
-中国区 `cn` 只用于游戏连接；语音需要可用的国际区 `Photon Voice AppId`，并保持 `Use Voice Server` 开启。
-
-更多排错和实现细节见 [技术说明与排错](https://github.com/LeonYew-Ley/BetterCustomServer/blob/main/docs/technical.md)。
+**NajLobby / JustRetry 1.1.2 高冲突风险。** 它也修改地区选择，且房主选区时会跳过游戏原来的处理。使用 0.5.9 时，建议停用这版 NajLobby / JustRetry。需要晚加入或玩家管理，可尝试 **LateJoinPlus 1.2.2**，联机兼容待验证。需要存档保护，可用 **SaveProtectSimple 1.1.5**，已检查的补丁目标与地区菜单无重叠。
 
 ## 验证状态
 
-- 已通过 Release 构建和离线检查：两个 Harmony 连接点、配置迁移、国区/国际区回退、房主与房员配置同步。
-- 仍需两台机器和两个 Steam 账号做实机验收：原生邀请、国区开房、语音、晚加入、重试和 Steam 元数据到达时机。
+- 0.5.9 的 Release 构建和两项离线检查已通过，覆盖 Harmony 目标、18 个地区开关、PUN 与 Voice 路由、同区回退和房主配置同步。
+- MenuLib 2.6.3 弹页和 cfg 回退有先前构建的实测记录。0.5.9 的菜单排序、关页及重开后的测速仍待游戏内验证。
+- Steam 邀请、国区开房、语音、晚加入与失败重试仍待双机联机验证。
 
-## 来源
-
-本地改版基于 ERRORawa 的 v0.5.1（`1b4a526`）。上游未声明许可证。
-[上游项目](https://github.com/ERRORawa/BetterCustomServer/tree/v0.5.1)
+本改版基于 ERRORawa 的 v0.5.1（`1b4a526`）。上游未声明许可证。 [上游项目](https://github.com/ERRORawa/BetterCustomServer/tree/v0.5.1)

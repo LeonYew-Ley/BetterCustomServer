@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
-    <Version>0.5.8</Version>
+    <Version>0.5.9</Version>
     <GameDir Condition="'$(GameDir)' == ''">D:\SteamLibrary\steamapps\common\REPO</GameDir>
     <ManagedDir>$(GameDir)\REPO_Data\Managed</ManagedDir>
     <BepInExCore Condition="'$(BepInExCore)' == ''">$(APPDATA)\com.kesomannen.gale\cache\BepInEx-BepInExPack\5.4.2305\BepInExPack\BepInEx\core</BepInExCore>
@@ -9,7 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <BepAssembly Include="0Harmony;BepInEx" />
-    <GameAssembly Include="Assembly-CSharp;Facepunch.Steamworks.Win64;Newtonsoft.Json;Photon3Unity3D;PhotonRealtime;PhotonUnityNetworking;PhotonVoice;PhotonVoice.API;PhotonVoice.PUN;UnityEngine;UnityEngine.CoreModule;netstandard" />
+    <GameAssembly Include="Assembly-CSharp;Facepunch.Steamworks.Win64;Newtonsoft.Json;Photon3Unity3D;PhotonRealtime;PhotonUnityNetworking;PhotonVoice;PhotonVoice.API;PhotonVoice.PUN;UnityEngine;UnityEngine.CoreModule;UnityEngine.UI;UnityEngine.UIModule;Unity.Localization;Unity.TextMeshPro;netstandard" />
     <Reference Include="@(BepAssembly->'$(BepInExCore)\%(Identity).dll')" Private="false" />
     <Reference Include="@(GameAssembly->'$(ManagedDir)\%(Identity).dll')" Private="false" />
   </ItemGroup>

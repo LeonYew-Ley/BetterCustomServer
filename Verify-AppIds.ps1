@@ -8,9 +8,10 @@ $managed = [IO.Path]::Combine($GameDir, 'REPO_Data', 'Managed')
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $scratch = [IO.Directory]::CreateDirectory([IO.Path]::Combine($tempRoot, [guid]::NewGuid().ToString()))
 try {
-    foreach ($name in 'UnityEngine.CoreModule','UnityEngine','Photon3Unity3D','PhotonRealtime','Newtonsoft.Json','Facepunch.Steamworks.Win64') {
+    foreach ($name in 'UnityEngine.CoreModule','UnityEngine','Photon3Unity3D','PhotonRealtime','Newtonsoft.Json','Facepunch.Steamworks.Win64','PhotonUnityNetworking','Unity.TextMeshPro','UnityEngine.UI','Assembly-CSharp') {
         [void][Reflection.Assembly]::LoadFrom((Join-Path $managed "$name.dll"))
     }
+    [void][Reflection.Assembly]::LoadFrom((Join-Path $BepInExCore '0Harmony.dll'))
     [void][Reflection.Assembly]::LoadFrom((Join-Path $BepInExCore 'BepInEx.dll'))
     $static = [Reflection.BindingFlags]'NonPublic, Static'
     $instance = [Reflection.BindingFlags]'NonPublic, Instance'
@@ -28,79 +29,127 @@ try {
     [IO.File]::WriteAllText($cfgPath, "[Server]`nMax Player Count = 9`nUse China Server = false`nServer Region = u s w`n[Debug]`nLanguage = ZH`nLog Output = true`n")
     $config = [BepInEx.Configuration.ConfigFile]::new($cfgPath, $false)
     $pluginType.GetMethod('Bind', $static).Invoke($null, (, $config))
-    if ($config.Count -ne 5 -or $config['Server','Server Region'].Value -cne 'usw' -or
-        [IO.File]::ReadAllText($cfgPath) -match '(?m)^(Max Player Count|Use China Server|Language|Log Output)\s*=') { throw 'Config migration failed' }
-    $settings = [Photon.Realtime.AppSettings]::new()
-    $settings.AppVersion = 'test'; $settings.FixedRegion = 'original'; $settings.Protocol = [ExitGames.Client.Photon.ConnectionProtocol]::Tcp
-    $global = [guid]::NewGuid().ToString(); $china = [guid]::NewGuid().ToString(); $voiceId = [guid]::NewGuid().ToString()
-    function Check-Route($label, [bool]$voice, $id, $region, $server, [bool]$disabled = $false, [bool]$discovery = $false) {
-        $snapshot = $local.Invoke($null, @($scratch.FullName))
-        $route = $read.Invoke($null, @($voice, $snapshot))
-        if ($routeType.GetField('Disabled', $instance).GetValue($route) -ne $disabled -or $routeType.GetField('AppId', $instance).GetValue($route) -ne $id) { throw "Incorrect ID or switch in $label" }
-        if ($id) {
-            $copy = $apply.Invoke($route, @($settings,$voice,$discovery))
-            $actual = if ($voice) { $copy.AppIdVoice } else { $copy.AppIdRealtime }
-            if ($actual -ne $id -or $copy.Server -cne $server -or $copy.FixedRegion -cne $region -or !$copy.UseNameServer -or $copy.Port -ne 0 -or
-                $copy.Protocol -ne $settings.Protocol -or $copy.AppVersion -cne 'test' -or $settings.FixedRegion -cne 'original') { throw "Incorrect connection settings in $label" }
-        }
-        Write-Output "Passed $label"
+    if ($config.Count -ne 22 -or [IO.File]::ReadAllText($cfgPath) -match '(?m)^(Max Player Count|Use China Server|Language|Log Output)\s*=') { throw 'Config migration failed' }
+    if ([IO.File]::ReadAllText($cfgPath) -notmatch '(?m)^Server Region = u s w') { throw 'Legacy rollback setting was lost' }
+    $menu = $assembly.GetType('BetterCustomServer.RegionMenu', $true)
+    $decode = $menu.GetMethod('CustomCode',$static)
+    $codes = 'asia','au','cae','eu','hk','in','jp','ru','rue','za','sa','kr','tr','uae','us','usw','ussc','cn'
+    $filter = $menu.GetMethod('EnabledCodes',$static)
+    function Enabled { $filter.Invoke($null,$null) | ForEach-Object { $_ } }
+    if (((Enabled) -join ',') -cne 'hk,cn') { throw 'Incorrect default region rows' }
+    foreach ($code in $codes) {
+        $entry = $config['Custom Regions',$code]
+        if ($entry.SettingType -ne [bool] -or $entry.DefaultValue -ne ($code -in 'hk','cn')) { throw "Incorrect checkbox for $code" }
+        $entry.Value = $code -eq 'eu'
     }
-    Check-Route 'empty config, native PUN' $false $null $null $null
-    Check-Route 'empty config disables Voice' $true $null $null $null $true
-    $config['Server','Photon Pun Global AppId'].Value = " $global "
-    Check-Route 'global PUN' $false $global 'usw' 'ns.photonengine.io'
-    Check-Route 'region discovery preserves empty FixedRegion' $false $global '' 'ns.photonengine.io' $false $true
-    Check-Route 'custom PUN without Voice' $true $null $null $null $true
+    $config = [BepInEx.Configuration.ConfigFile]::new($cfgPath, $false)
+    $pluginType.GetMethod('Bind',$static).Invoke($null,(,$config))
+    if (((Enabled) -join ',') -cne 'eu') { throw 'Saved region rows changed after rebind' }
+    $config['Custom Regions','eu'].Value = $false
+    $stalePick = @('custom.eu'); $menu.GetMethod('Pick',$static).Invoke($null,$stalePick)
+    if (@(Enabled).Count -ne 0 -or $stalePick[0] -cne 'eu' -or $null -ne $menu.GetField('selectedCustom',$static).GetValue($null)) { throw 'Disabled selection did not use the official path' }
+    foreach ($code in $codes) { $config['Custom Regions',$code].Value = $true }
+    if (((Enabled) -join ',') -cne ($codes -join ',')) { throw 'Enabled rows are missing or out of order' }
+    Write-Output 'Passed all 18 checkbox defaults, live filtering, disabled selection and configuration restart'
+    $warnings = [Collections.Generic.List[string]]::new()
+    $warn = [Action[string]]{ param($message) $warnings.Add($message) }
+    function Snapshot($code) { $local.Invoke($null,@($scratch.FullName,$code,$warn)) }
+    function RoundTrip($snapshot) {
+        $json = $server.GetMethod('Serialize',$instance).Invoke($snapshot,$null)
+        $parse.Invoke($null,@($json,$warn))
+    }
+    $settings = [Photon.Realtime.AppSettings]::new()
+    $settings.AppIdRealtime = 'native-game'; $settings.AppIdVoice = 'native-voice'; $settings.Server = 'native-host'
+    $settings.AppVersion = 'test'; $settings.FixedRegion = 'us'; $settings.Port = 4321
+    $settings.Protocol = [ExitGames.Client.Photon.ConnectionProtocol]::Tcp
+    $globalId = [guid]::NewGuid().ToString(); $chinaId = [guid]::NewGuid().ToString(); $voiceId = [guid]::NewGuid().ToString()
+    function Check-Route($label, $snapshot, [bool]$voice, $id, $region, $hostname, [bool]$disabled = $false) {
+        $route = $read.Invoke($null,@($voice,$snapshot))
+        if ($routeType.GetField('Disabled',$instance).GetValue($route) -ne $disabled) { throw "Wrong voice switch: $label" }
+        if ($disabled) { return }
+        $copy = $apply.Invoke($route,@($settings,$voice))
+        $actual = if ($voice) { $copy.AppIdVoice } else { $copy.AppIdRealtime }
+        if ($actual -cne $id -or $copy.FixedRegion -cne $region -or $copy.Server -cne $hostname -or $copy.AppVersion -cne 'test' -or
+            $copy.Protocol -ne $settings.Protocol -or $settings.FixedRegion -cne 'us' -or $settings.Server -cne 'native-host') { throw "Wrong route: $label" }
+        if ($hostname -ceq 'native-host') {
+            if ($copy.Port -ne 4321 -or $copy.AuthMode -ne $settings.AuthMode -or $copy.UseNameServer -ne $settings.UseNameServer -or
+                ($region -ceq 'us' -and ![object]::ReferenceEquals($copy,$settings))) { throw "Native settings changed: $label" }
+        } elseif (!$copy.UseNameServer -or $copy.Port -ne 0 -or $copy.AuthMode -ne [Photon.Realtime.AuthModeOption]::AuthOnce) { throw "Custom server settings incorrect: $label" }
+    }
+    $config['Server','Photon Pun Global AppId'].Value = " $globalId "
+    $config['Server','Photon Pun China AppId'].Value = $chinaId
     $config['Server','Photon Voice AppId'].Value = $voiceId
-    Check-Route 'global Voice' $true $voiceId 'usw' 'ns.photonengine.io'
-    $config['Server','Server Region'].Value = 'cn'
-    Check-Route 'missing China ID falls back to Global' $false $global 'hk' 'ns.photonengine.io'
-    [IO.File]::WriteAllText((Join-Path $scratch.FullName 'PhotonPunChina.txt'), " $china ")
-    Check-Route 'legacy China ID' $false $china 'cn' 'ns.photonengine.cn'
-    Check-Route 'China PUN uses global Voice' $true $voiceId 'hk' 'ns.photonengine.io'
+    foreach ($code in $codes) {
+        if ($decode.Invoke($null,@("custom.$code")) -cne $code -or $null -ne $decode.Invoke($null,@($code))) { throw "Row mapping failed for $code" }
+        $snapshot = RoundTrip (Snapshot $code)
+        if ($code -ceq 'cn') {
+            Check-Route $code $snapshot $false $chinaId 'cn' 'ns.photonengine.cn'
+            Check-Route $code $snapshot $true $voiceId 'hk' 'ns.photonengine.io'
+        } else {
+            Check-Route $code $snapshot $false $globalId $code 'ns.photonengine.io'
+            Check-Route $code $snapshot $true $voiceId $code 'ns.photonengine.io'
+        }
+    }
+    foreach ($selection in '', 'custom.', 'custom.xx', 'CUSTOM.eu', 'custom.cn.extra') {
+        if ($null -ne $decode.Invoke($null,@($selection))) { throw "Invalid row accepted: $selection" }
+    }
+    $pick = $menu.GetMethod('Pick',$static)
+    $selected = $menu.GetField('selectedCustom',$static)
+    foreach ($choice in 'custom.cn','cn','custom.eu','') {
+        $argsForPick = @($choice); $pick.Invoke($null,$argsForPick)
+        if ($argsForPick[0] -cne $choice.Replace('custom.','') -or $selected.GetValue($null) -cne $decode.Invoke($null,@($choice))) { throw 'Pick did not clear or normalize selection' }
+    }
+    Write-Output 'Passed all 18 menu and PUN/Voice mappings, official selections and Pick Best Region'
     $config['Server','Use Voice Server'].Value = $false
-    Check-Route 'voice disabled' $true $null $null $null $true
+    $official = RoundTrip (Snapshot $null)
+    Check-Route 'native PUN' $official $false 'native-game' 'us' 'native-host'
+    Check-Route 'native Voice' $official $true 'native-voice' 'us' 'native-host'
+    Check-Route 'personal voice switch' (Snapshot 'cn') $true $null $null $null $true
     $config['Server','Use Voice Server'].Value = $true
-    $config['Server','Server Region'].Value = 'hk'
-    [IO.File]::WriteAllText((Join-Path $scratch.FullName 'PhotonPunGlobal.txt'), $china)
-    Check-Route 'config overrides old file' $false $global 'hk' 'ns.photonengine.io'
-    $config['Server','Photon Pun Global AppId'].Value = ' '
-    Check-Route 'legacy global ID' $false $china 'hk' 'ns.photonengine.io'
-    [IO.File]::WriteAllText((Join-Path $scratch.FullName 'PhotonVoice.txt'), $voiceId)
-    $config['Server','Photon Voice AppId'].Value = ' '
-    Check-Route 'legacy voice ID' $true $voiceId 'hk' 'ns.photonengine.io'
-    $classify = $sync.GetMethod('Classify', $static)
+    $config['Server','Photon Pun China AppId'].Value = ''
+    $fallback = RoundTrip (Snapshot 'cn')
+    Check-Route 'missing China ID, native cn' $fallback $false 'native-game' 'cn' 'native-host'
+    Check-Route 'fallback native Voice' $fallback $true 'native-voice' 'cn' 'native-host'
+    $config['Server','Photon Pun Global AppId'].Value = 'invalid'
+    Check-Route 'invalid global ID, native eu' (Snapshot 'eu') $false 'native-game' 'eu' 'native-host'
+    if ($warnings.Count -ne 2 -or $warnings[0] -notmatch 'custom.cn.*China AppId' -or $warnings[1] -notmatch 'custom.eu.*Global AppId') { throw 'Missing fallback warnings' }
+    foreach ($entry in @(@('PhotonPunChina',$chinaId),@('PhotonPunGlobal',$globalId),@('PhotonVoice',$voiceId))) {
+        [IO.File]::WriteAllText((Join-Path $scratch.FullName ($entry[0]+'.txt')), " $($entry[1]) ")
+    }
+    $config['Server','Photon Pun Global AppId'].Value = ''; $config['Server','Photon Voice AppId'].Value = ''
+    Check-Route 'legacy China ID' (Snapshot 'cn') $false $chinaId 'cn' 'ns.photonengine.cn'
+    Check-Route 'legacy global ID' (Snapshot 'eu') $false $globalId 'eu' 'ns.photonengine.io'
+    Check-Route 'legacy Voice ID' (Snapshot 'cn') $true $voiceId 'hk' 'ns.photonengine.io'
+    $config['Server','Photon Pun Global AppId'].Value = $chinaId
+    Check-Route 'cfg before txt' (Snapshot 'eu') $false $chinaId 'eu' 'ns.photonengine.io'
+    Write-Output 'Passed same-region native fallback, warning, cfg migration, three legacy files and voice preference'
+    $classify = $sync.GetMethod('Classify',$static)
     foreach ($case in @(@(1,2,2,'Owner'),@(1,2,3,'Member'),@(0,2,2,'None'),@(1,0,3,'None'),@(1,2,0,'None'))) {
         if ($classify.Invoke($null,@([ulong]$case[0],[ulong]$case[1],[ulong]$case[2])).ToString() -ne $case[3]) { throw 'Lobby role mismatch' }
     }
-    $config['Server','Server Region'].Value = 'cn'
-    $hostConfig = $local.Invoke($null, @($scratch.FullName))
-    $json = $server.GetMethod('Serialize',$instance).Invoke($hostConfig,$null)
-    $remote = $parse.Invoke($null,@($json))
-    foreach ($field in 'GlobalId','ChinaId','VoiceId','Region') {
-        $member = $server.GetField($field,$instance)
-        if ($member.GetValue($hostConfig) -cne $member.GetValue($remote)) { throw "JSON round trip failed for $field" }
-    }
-    $config['Server','Server Region'].Value = 'eu'
-    $guestGame = $read.Invoke($null,@($false,$remote)); $guestVoice = $read.Invoke($null,@($true,$remote))
-    if ($routeType.GetField('Region',$instance).GetValue($guestGame) -cne 'cn' -or $routeType.GetField('Region',$instance).GetValue($guestVoice) -cne 'hk' -or
-        $config['Server','Server Region'].Value -cne 'eu') { throw 'Guest routes or local config isolation failed' }
-    foreach ($bad in '', '{', '{}', $json.Replace('"cn"','"xx"'), $json.Replace(':true', ':false'), $json.Replace($voiceId, 'invalid'), ('x' * 2050)) {
-        if ($null -ne $parse.Invoke($null,@($bad))) { throw 'Invalid lobby config accepted' }
-    }
-    $select = $sync.GetMethod('Select',$static)
-    $signature = $select.GetParameters().ParameterType
-    $localConfig = $local.Invoke($null, @($scratch.FullName))
-    foreach ($case in @(@('Owner',$json,0,1,1),@('Member',$json,1,0,0),@('Member','',1,1,0),@('Member','{}',1,1,0),@('None',$json,0,1,0))) {
+    $localConfig = Snapshot 'eu'
+    $select = $sync.GetMethod('Select',$static); $signature = $select.GetParameters().ParameterType
+    $customHostJson = $server.GetMethod('Serialize',$instance).Invoke((Snapshot 'cn'),$null)
+    foreach ($code in $codes) { $config['Custom Regions',$code].Value = $false }
+    $selected.SetValue($null,'eu')
+    $disabledSelection = $menu.GetProperty('LocalCustomRegion',$static).GetValue($null)
+    $officialJson = $server.GetMethod('Serialize',$instance).Invoke((Snapshot $disabledSelection),$null)
+    if ($officialJson -cne '{"mode":"Official"}') { throw 'Disabled host selection published custom settings' }
+    foreach ($case in @(@('Owner','',0,1,1,$chinaId,'eu'),@('None','',0,1,0,$chinaId,'eu'),@('Member',$customHostJson,1,0,0,$chinaId,'cn'),
+        @('Member','{"mode":"Official"}',1,0,0,$null,$null),@('Member','',1,0,0,$null,$null),@('Member','{}',1,0,0,$null,$null),
+        @('Member','{"mode":"Custom","region":"cn"}',1,0,0,$null,'cn'))) {
         $calls = @{read=0; local=0; write=0}
         $metadata = { $calls.read++; return [string]$case[1] } -as $signature[1]
         $loadLocal = { $calls.local++; return $localConfig } -as $signature[2]
-        $write = { param($value) $calls.write++; if ($value -ne $localConfig) { throw 'Wrong snapshot published' } } -as $signature[3]
-        $selected = $select.Invoke($null,@([Enum]::Parse($signature[0],$case[0]),$metadata,$loadLocal,$write))
+        $publish = { param($value) $calls.write++; if ($value -ne $localConfig) { throw 'Wrong snapshot published' } } -as $signature[3]
+        $result = $select.Invoke($null,@([Enum]::Parse($signature[0],$case[0]),$metadata,$loadLocal,$publish,$warn))
         if ($calls.read -ne $case[2] -or $calls.local -ne $case[3] -or $calls.write -ne $case[4] -or
-            (($selected -eq $localConfig) -ne ($case[3] -eq 1))) { throw "Wrong metadata access or fallback for $($case[0])" }
+            $server.GetField('GameId',$instance).GetValue($result) -cne $case[5] -or $server.GetField('Region',$instance).GetValue($result) -cne $case[6]) { throw "Lobby selection failed: $case" }
     }
-    Write-Output 'Passed role selection, config round trip, malformed metadata rejection and guest routes without local persistence'
+    foreach ($bad in '{','{}','{"mode":"Official","region":123}','{"mode":"unknown"}','{"mode":"Custom","region":"xx"}','{"mode":"Official","mode":"Custom"}',('x' * 2050)) {
+        if ($null -ne $parse.Invoke($null,@($bad,$warn))) { throw 'Invalid lobby config accepted' }
+    }
+    Write-Output 'Passed Official/Custom host sync, missing or invalid metadata, role isolation and malformed payload handling'
 } finally {
     $resolved = [IO.Path]::GetFullPath($scratch.FullName)
     if ([IO.Path]::GetDirectoryName($resolved) -eq $tempRoot -and $scratch.Name -as [guid]) { Remove-Item -LiteralPath $resolved -Recurse -Force }

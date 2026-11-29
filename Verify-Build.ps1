@@ -12,7 +12,7 @@ $resolver.AddSearchDirectory($BepInExCore)
 $options = New-Object Mono.Cecil.ReaderParameters
 $options.AssemblyResolver = $resolver
 $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($Plugin, $options)
-$expected = @('Photon.Realtime.LoadBalancingClient.ConnectUsingSettings', 'Photon.Voice.VoiceFollowClient.ConnectOrJoinVoice')
+$expected = @('Photon.Realtime.LoadBalancingClient.ConnectUsingSettings', 'Photon.Voice.VoiceFollowClient.ConnectOrJoinVoice', 'MenuPageRegions.GetRegions', 'MenuPageRegions.PickRegion')
 $seen = @()
 $count = 0
 try {
@@ -36,9 +36,37 @@ try {
             $binding = "$($targetType.FullName).$name"
             if ($binding -notin $expected -or $binding -in $seen) { throw "Unexpected Harmony binding: $binding" }
             $seen += $binding
+            $transpiler = $method.CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'HarmonyTranspiler' }
+            if ($transpiler) {
+                $kind = $arguments | Where-Object { $_.Type.FullName -eq 'HarmonyLib.MethodType' }
+                $enumerator = $kind.Type.Resolve().Fields | Where-Object Name -ceq Enumerator
+                if ($binding -ne 'MenuPageRegions.GetRegions' -or !$enumerator -or $kind.Value -ne $enumerator.Constant) { throw "Unexpected transpiler target $binding" }
+                $iterator = @($target.Body.Instructions | Where-Object { $_.OpCode.Name -ceq 'newobj' } | ForEach-Object { $_.Operand.DeclaringType.Resolve() })
+                if ($iterator.Count -ne 1) { throw 'GetRegions no longer creates a single iterator' }
+                $moveNext = $iterator[0].Methods | Where-Object Name -ceq MoveNext
+                $calls = @($moveNext.Body.Instructions | Where-Object { $_.OpCode.Name -in 'call','callvirt' } | ForEach-Object { $_.Operand.FullName })
+                $connect = 'System.Boolean Photon.Pun.PhotonNetwork::ConnectUsingSettings()'
+                $recalculate = 'System.Boolean MenuScrollBox::RecalculateScrollHeight(System.Boolean)'
+                foreach ($site in $connect, $recalculate) {
+                    if (@($calls | Where-Object { $_ -ceq $site }).Count -ne 1) { throw "Missing or repeated GetRegions iterator call: $site" }
+                }
+                $disconnect = 'System.Void Photon.Pun.PhotonNetwork::Disconnect()'
+                $instantiate = '!!0 UnityEngine.Object::Instantiate<UnityEngine.GameObject>(!!0,UnityEngine.Vector3,UnityEngine.Quaternion,UnityEngine.Transform)'
+                foreach ($site in $disconnect, $instantiate) {
+                    if (@($calls | Where-Object { $_ -ceq $site }).Count -ne 2) { throw "GetRegions layout hook changed: $site" }
+                }
+                $lastDisconnect = [Array]::LastIndexOf($calls, $disconnect)
+                if ($lastDisconnect -le [Array]::LastIndexOf($calls, $instantiate) -or $lastDisconnect -le [Array]::IndexOf($calls, $connect) -or
+                    $lastDisconnect -ge [Array]::IndexOf($calls, $recalculate) -or
+                    !($iterator[0].Fields | Where-Object { $_.Name -ceq '<>4__this' -and $_.FieldType.FullName -ceq 'MenuPageRegions' }) -or
+                    !($iterator[0].Fields | Where-Object { $_.Name -ceq '<_position>5__2' -and $_.FieldType.FullName -ceq 'UnityEngine.Vector3' })) { throw 'GetRegions append hook changed' }
+                $count++
+                continue
+            }
             foreach ($parameter in $method.Parameters) {
                 if ($parameter.Name -eq '__state') { continue }
-                if ($parameter.Name -eq '__instance') { $expectedType = $targetType.FullName }
+                if ($parameter.Name -eq '__result') { $expectedType = $target.ReturnType.FullName }
+                elseif ($parameter.Name -eq '__instance') { $expectedType = $targetType.FullName }
                 else {
                     $original = $target.Parameters | Where-Object { $_.Name -ceq $parameter.Name }
                     if (!$original) { throw "Missing parameter $($parameter.Name) on $target" }
@@ -57,6 +85,14 @@ try {
     $game = $resolver.Resolve(($assembly.MainModule.AssemblyReferences | Where-Object Name -eq 'Assembly-CSharp'))
     $current = $game.MainModule.GetType('SteamLobbyManager').Fields | Where-Object { $_.Name -ceq 'currentLobby' -and $_.FieldType.FullName -ceq 'Steamworks.Data.Lobby' }
     if (!$current) { throw 'Steam currentLobby field changed' }
+    foreach ($field in @(@('MenuElementRegion','regionCode'), @('DataDirector','networkRegion'))) {
+        if (!($game.MainModule.GetType($field[0]).Fields | Where-Object { $_.Name -ceq $field[1] -and $_.FieldType.FullName -eq 'System.String' })) { throw "Missing region field $field" }
+    }
+    $scroll = @($game.MainModule.GetType('MenuScrollBox').Methods | Where-Object Name -ceq RecalculateScrollHeight)
+    if ($scroll.Count -ne 1 -or $scroll[0].ReturnType.FullName -ne 'System.Boolean' -or ($scroll[0].Parameters.ParameterType.FullName -join ',') -ne 'System.Boolean') { throw 'Scroll recalculation signature changed' }
+    $photon = $resolver.Resolve(($assembly.MainModule.AssemblyReferences | Where-Object Name -eq 'PhotonRealtime'))
+    $cancel = $photon.MainModule.GetType('Photon.Realtime.RegionPinger').Properties | Where-Object Name -ceq Aborted
+    if (!$cancel.SetMethod -or $cancel.PropertyType.FullName -ne 'System.Boolean') { throw 'RegionPinger cancellation signature changed' }
     $sync = $assembly.MainModule.GetType('BetterCustomServer.LobbyConfigSync')
     $accesses = foreach ($method in @($assembly.MainModule.Types.Methods) + @($sync.NestedTypes.Methods)) {
         if (!$method) { continue }
@@ -75,6 +111,6 @@ try {
         if ($reference.DeclaringType.FullName -in @('SteamLobbyManager','MenuPageMain','MenuPageLobby','MenuPagePassword','NetworkConnect','GameManager','RunManager','NetworkManager','UnityEngine.GUIUtility')) { throw "Unexpected gameplay reference $reference" }
         if (!$reference.Resolve()) { throw "Unresolved member $reference" }
     }
-    Write-Output "Verified $count Photon bindings and member references: $($seen -join ', ')"
+    Write-Output "Verified $count Harmony bindings and member references: $($seen -join ', ')"
 }
 finally { $assembly.Dispose(); $resolver.Dispose() }

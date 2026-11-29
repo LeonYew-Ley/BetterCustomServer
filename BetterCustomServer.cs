@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using BepInEx;
+using BepInEx.Bootstrap;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -9,12 +11,15 @@ using UnityEngine;
 
 namespace BetterCustomServer
 {
-    [BepInPlugin("errorawa.repo.customserver", "BetterCustomServer", "0.5.8")]
+    [BepInPlugin("errorawa.repo.customserver", "BetterCustomServer", "0.5.9")]
+    [BepInDependency(MenuLibSettings.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     public class BetterCustomServer : BaseUnityPlugin
     {
         internal const string DefaultRegion = "hk";
-        internal static ConfigEntry<string> Region, GlobalId, ChinaId, VoiceId;
+        internal static readonly string[] RegionCodes = { "asia", "au", "cae", "eu", "hk", "in", "jp", "ru", "rue", "za", "sa", "kr", "tr", "uae", "us", "usw", "ussc", "cn" };
+        internal static ConfigEntry<string> GlobalId, ChinaId, VoiceId;
         internal static ConfigEntry<bool> UseVoice;
+        internal static readonly Dictionary<string, ConfigEntry<bool>> Regions = new Dictionary<string, ConfigEntry<bool>>();
         internal static ManualLogSource Log;
 
         private void Awake()
@@ -25,20 +30,10 @@ namespace BetterCustomServer
             try { harmony.PatchAll(typeof(BetterCustomServer).Assembly); }
             catch { harmony.UnpatchSelf(); throw; }
             SteamMatchmaking.OnLobbyCreated += LobbyConfigSync.OnCreated;
+            if (Chainloader.PluginInfos.TryGetValue(MenuLibSettings.Guid, out var menuLib)) MenuLibSettings.TryRegister(menuLib?.Instance);
         }
 
         private void OnDestroy() => SteamMatchmaking.OnLobbyCreated -= LobbyConfigSync.OnCreated;
-
-        private sealed class ServerRegions : AcceptableValueList<string>
-        {
-            internal ServerRegions() : base("asia", "au", "cae", "eu", "hk", "in", "jp", "ru", "rue", "za", "sa", "kr", "tr", "uae", "us", "usw", "ussc", "cn") { }
-
-            public override object Clamp(object value)
-            {
-                string code = (value as string)?.Replace(" ", "");
-                return IsValid(code) ? code : DefaultRegion;
-            }
-        }
 
         private static void Bind(ConfigFile config)
         {
@@ -46,17 +41,16 @@ namespace BetterCustomServer
             config.SaveOnConfigSet = false;
             try
             {
-                var oldChina = config.Bind("Server", "Use China Server", false, "");
-                config.Remove(oldChina.Definition);
+                config.Remove(config.Bind("Server", "Use China Server", false, "").Definition);
                 config.Remove(config.Bind("Debug", "Language", "", "").Definition);
                 config.Remove(config.Bind("Server", "Max Player Count", 8, "").Definition);
                 config.Remove(config.Bind("Debug", "Log Output", true, "").Definition);
                 GlobalId = config.Bind("Server", "Photon Pun Global AppId", "", "Your global Photon PUN application ID.");
-                ChinaId = config.Bind("Server", "Photon Pun China AppId", "", "Your China PUN application ID for region cn. Falls back to Global in hk.");
+                ChinaId = config.Bind("Server", "Photon Pun China AppId", "", "Your China PUN application ID for custom.cn.");
                 VoiceId = config.Bind("Server", "Photon Voice AppId", "", "Optional global Photon Voice application ID.");
-                UseVoice = config.Bind("Server", "Use Voice Server", true, "Allow Photon Voice connections.");
-                Region = config.Bind("Server", "Server Region", DefaultRegion, new ConfigDescription("Custom Photon region. cn uses China PUN and global Voice in hk.", new ServerRegions()));
-                if (oldChina.Value) Region.Value = "cn";
+                UseVoice = config.Bind("Server", "Use Voice Server", true, "Allow custom Photon Voice connections.");
+                foreach (string code in RegionCodes)
+                    Regions[code] = config.Bind("Custom Regions", code, code == "hk" || code == "cn", $"Show custom.{code} in the region menu.");
                 if (save) config.Save();
             }
             finally { config.SaveOnConfigSet = save; }

@@ -26,90 +26,104 @@ namespace BetterCustomServer
 
         internal static void OnCreated(Result result, Lobby lobby)
         {
-            if (result != Result.OK || GetRole(lobby) != Role.Owner) return;
-            try { Publish(lobby, ServerConfig.Local(@"C:\")); }
-            catch (Exception error) when (error is IOException || error is FormatException || error is UnauthorizedAccessException)
-            {
-                BetterCustomServer.Log.LogWarning(BetterCustomServer.Text("本地 Photon 配置无效，未同步至大厅。", "Invalid local Photon configuration. Lobby settings were not published."));
-            }
+            if (result == Result.OK && GetRole(lobby) == Role.Owner) Publish(lobby, Local());
         }
+
+        private static ServerConfig Local() => ServerConfig.Local(@"C:\", RegionMenu.LocalCustomRegion, BetterCustomServer.Log.LogWarning);
 
         private static void Publish(Lobby lobby, ServerConfig settings)
         {
-            if (!lobby.SetData(Key, settings.Serialize())) BetterCustomServer.Log.LogWarning(BetterCustomServer.Text("Steam 未接受大厅配置，房员可能会使用本地配置。", "Steam did not accept the lobby settings. Guests may use their local configuration."));
+            if (!lobby.SetData(Key, settings.Serialize())) BetterCustomServer.Log.LogWarning("Steam rejected BCS.Config. Guests may not reach this server.");
         }
 
-        internal static ServerConfig Resolve(bool gameConnect)
+        internal static ServerConfig Resolve()
         {
             var lobby = SteamLobbyManager.instance && SteamClient.IsValid ? CurrentLobby(SteamLobbyManager.instance) : default;
-            return Select(GetRole(lobby), () => lobby.GetData(Key), () => ServerConfig.Local(@"C:\"),
-                gameConnect ? (Action<ServerConfig>)(settings => Publish(lobby, settings)) : null);
+            var role = GetRole(lobby);
+            if (lobby.Id.IsValid && role == Role.None) return new ServerConfig();
+            return Select(role, () => lobby.GetData(Key), Local, settings => Publish(lobby, settings), BetterCustomServer.Log.LogWarning);
         }
 
-        internal static ServerConfig Select(Role role, Func<string> readMetadata, Func<ServerConfig> readLocal, Action<ServerConfig> publish)
+        internal static ServerConfig Select(Role role, Func<string> readMetadata, Func<ServerConfig> readLocal, Action<ServerConfig> publish, Action<string> warn)
         {
             if (role == Role.Member)
             {
-                var remote = ServerConfig.Parse(readMetadata());
+                var remote = ServerConfig.Parse(readMetadata(), warn);
                 if (remote != null) return remote;
+                warn("Missing or invalid BCS.Config. Using native Photon lobby settings.");
+                return new ServerConfig();
             }
             var local = readLocal();
-            if (role == Role.Owner) publish?.Invoke(local);
+            if (role == Role.Owner) publish(local);
             return local;
         }
     }
 
     internal sealed class ServerConfig
     {
-        internal string GlobalId, ChinaId, VoiceId, Region;
+        internal string Region, GameId, VoiceId;
+        internal bool Custom => GameId != null;
 
-        internal static ServerConfig Local(string directory)
+        internal static ServerConfig Local(string directory, string customRegion, Action<string> warn)
         {
-            string region = BetterCustomServer.Region.Value;
-            string china = ReadLocalId(BetterCustomServer.ChinaId, directory, "PhotonPunChina.txt", region == "cn");
-            return new ServerConfig
-            {
-                Region = region, ChinaId = china,
-                GlobalId = ReadLocalId(BetterCustomServer.GlobalId, directory, "PhotonPunGlobal.txt", region != "cn" || china == null),
-                VoiceId = BetterCustomServer.UseVoice.Value ? ReadLocalId(BetterCustomServer.VoiceId, directory, "PhotonVoice.txt", false) : null
+            if (customRegion == null) return new ServerConfig();
+            bool china = customRegion == "cn";
+            string id = LocalGameId(directory, china);
+            if (id == null) return Fallback(customRegion, warn);
+            return new ServerConfig {
+                Region = customRegion, GameId = id,
+                VoiceId = BetterCustomServer.UseVoice.Value ? ReadLocalId(BetterCustomServer.VoiceId, directory, "PhotonVoice.txt") : null
             };
         }
 
-        private static string ReadLocalId(ConfigEntry<string> entry, string directory, string file, bool needed)
+        internal static string LocalGameId(string directory, bool china) => ReadLocalId(china ? BetterCustomServer.ChinaId : BetterCustomServer.GlobalId,
+            directory, china ? "PhotonPunChina.txt" : "PhotonPunGlobal.txt");
+
+        private static ServerConfig Fallback(string region, Action<string> warn)
         {
-            try { return BetterCustomServer.ReadId(entry, directory, file); }
-            catch (Exception error) when (!needed && (error is IOException || error is UnauthorizedAccessException || error is FormatException)) { return null; }
+            string key = (region == "cn" ? BetterCustomServer.ChinaId : BetterCustomServer.GlobalId).Definition.Key;
+            warn($"custom.{region}: missing, invalid or unreadable {key}. Using native Photon in {region}.");
+            return new ServerConfig { Region = region };
         }
 
-        internal string Serialize() => new JObject {
-            ["globalAppId"] = GlobalId ?? "", ["chinaAppId"] = ChinaId ?? "", ["voiceAppId"] = VoiceId ?? "",
-            ["region"] = Region, ["china"] = Region == "cn"
-        }.ToString(Formatting.None);
+        private static string ReadLocalId(ConfigEntry<string> entry, string directory, string file)
+        {
+            try { return BetterCustomServer.ReadId(entry, directory, file); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is FormatException) { return null; }
+        }
 
-        internal static ServerConfig Parse(string json)
+        internal string Serialize()
+        {
+            var data = new JObject { ["mode"] = Custom ? "Custom" : "Official" };
+            if (Region != null) data["region"] = Region;
+            if (Custom)
+            {
+                data["gameAppId"] = GameId;
+                data["voiceAppId"] = VoiceId ?? "";
+            }
+            return data.ToString(Formatting.None);
+        }
+
+        internal static ServerConfig Parse(string json, Action<string> warn)
         {
             if (string.IsNullOrWhiteSpace(json) || json.Length > 2048) return null;
             try
             {
                 var data = JObject.Parse(json, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
-                if (data["region"]?.Type != JTokenType.String || data["china"]?.Type != JTokenType.Boolean) return null;
-                string region = (string)data["region"];
-                if (!BetterCustomServer.Region.Description.AcceptableValues.IsValid(region) || (bool)data["china"] != (region == "cn")) return null;
-                if (!TryId(data["globalAppId"], out string global) || !TryId(data["chinaAppId"], out string china) || !TryId(data["voiceAppId"], out string voice)) return null;
-                return new ServerConfig { Region = region, GlobalId = global, ChinaId = china, VoiceId = voice };
+                if (data["mode"]?.Type != JTokenType.String) return null;
+                string mode = (string)data["mode"];
+                var code = data["region"];
+                if (code != null && (code.Type != JTokenType.String || Array.IndexOf(BetterCustomServer.RegionCodes, (string)code) < 0)) return null;
+                string region = (string)code;
+                if (mode == "Official") return new ServerConfig { Region = region };
+                if (mode != "Custom" || region == null) return null;
+                string game = ParseId(data["gameAppId"]);
+                if (game == null) return Fallback(region, warn);
+                return new ServerConfig { Region = region, GameId = game, VoiceId = ParseId(data["voiceAppId"]) };
             }
             catch (JsonException) { return null; }
         }
 
-        private static bool TryId(JToken token, out string value)
-        {
-            value = null;
-            if (token?.Type != JTokenType.String) return false;
-            string text = ((string)token).Trim();
-            if (text.Length == 0) return true;
-            if (!Guid.TryParseExact(text, "D", out Guid id) || id == Guid.Empty) return false;
-            value = id.ToString();
-            return true;
-        }
+        private static string ParseId(JToken token) => token?.Type == JTokenType.String && Guid.TryParseExact((string)token, "D", out Guid id) && id != Guid.Empty ? id.ToString() : null;
     }
 }
